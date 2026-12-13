@@ -262,7 +262,7 @@ function frontBack(o,c,r){const C=xy(c,o),L=Math.hypot(C[0],C[1]);if(L<1)return 
 /* ---------- OpenStreetMap ---------- */
 const OVP=['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter','https://overpass.kumi.systems/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
 async function tfetch(u,o={},ms=30000){const c=new AbortController(),t=setTimeout(()=>c.abort(),ms);try{return await fetch(u,{...o,signal:c.signal})}finally{clearTimeout(t)}}
-async function overpass(q){let err;for(const u of OVP){try{const r=await tfetch(u,{method:'POST',body:'data='+encodeURIComponent(q),headers:{'Content-Type':'application/x-www-form-urlencoded'}},45000);if(!r.ok)throw new Error('HTTP '+r.status);const j=await r.json();if(j.remark&&/runtime error|timed out/i.test(j.remark)&&!(j.elements||[]).length)throw new Error(j.remark);return j}catch(e){err=e}}throw err||new Error('Sin respuesta')}
+async function overpass(q){let err;for(let k=0;k<2;k++){if(k)await new Promise(r=>setTimeout(r,2500));for(const u of OVP){try{const r=await tfetch(u,{method:'POST',body:'data='+encodeURIComponent(q),headers:{'Content-Type':'application/x-www-form-urlencoded'}},45000);if(!r.ok)throw new Error('HTTP '+r.status);const j=await r.json();if(j.remark&&/runtime error|timed out/i.test(j.remark)&&!(j.elements||[]).length)throw new Error(j.remark);return j}catch(e){err=e}}}throw err||new Error('Sin respuesta')}
 function netErr(e){if(location.protocol==='file:')return'Ábrela desde tu web de GitHub Pages (https), no como archivo';if(!navigator.onLine)return'Sin conexión a internet';return'El servidor de mapas no responde ('+(e&&e.name==='AbortError'?'tiempo agotado':esc(e&&e.message||'error'))+'). Inténtalo en un momento'}
 const pts=g=>(g||[]).filter(x=>x&&x.lat!=null).map(x=>[+x.lat.toFixed(6),+x.lon.toFixed(6)]);
 const same=(a,b)=>Math.abs(a[0]-b[0])<1e-7&&Math.abs(a[1]-b[1])<1e-7;
@@ -557,7 +557,7 @@ const ESK='golfgps_es2';let ES=null,esLoading=false,esErr='',esQ='',esPos=null;
 try{const d=JSON.parse(localStorage.getItem(ESK));if(d&&d.v===1&&Date.now()-d.ts<30*864e5)ES=d.list}catch(e){}
 const norm=t=>String(t||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase();
 let esT0=0,esTick=null;
-async function fetchES(){if(esLoading)return;esLoading=true;esErr='';esT0=Date.now();clearInterval(esTick);esTick=setInterval(()=>{const e=$('#esSec');if(e)e.textContent=Math.round((Date.now()-esT0)/1000)+' s'},1000);if(view==='courses')R.courses();
+async function fetchES(){if(esLoading)return;esLoading=true;esErr='';esT0=Date.now();clearInterval(esTick);
  try{const j=await overpass('[out:json][timeout:60];(nwr["leisure"="golf_course"]["name"](35.1,-9.6,43.9,4.5);nwr["leisure"="golf_course"]["name"](27.5,-18.4,29.5,-13.2););out tags center;');
   const seen=new Set();
   ES=(j.elements||[]).map(e=>{const c=e.center||{lat:e.lat,lon:e.lon},t=e.tags||{};return{t:e.type,id:e.id,lat:c.lat,lon:c.lon,name:t.name,city:t['addr:city']||t['addr:province']||t['is_in:city']||''}})
@@ -565,18 +565,30 @@ async function fetchES(){if(esLoading)return;esLoading=true;esErr='';esT0=Date.n
   if(!ES.length)throw new Error('lista vacía');
   try{localStorage.setItem(ESK,JSON.stringify({v:1,ts:Date.now(),list:ES}))}catch(e){}}
  catch(e){esErr=netErr(e);if(!ES)ES=null}
- esLoading=false;clearInterval(esTick);if(view==='courses')R.courses()}
+ esLoading=false;clearInterval(esTick);if(view==='courses')renderRes()}
 function esList(){if(!ES)return[];const q=norm(esQ).trim(),ws=q.split(/\s+/).filter(Boolean);
  let l=ES.filter(f=>{const n=norm(f.name+' '+f.city);return ws.every(w=>n.includes(w))});
  if(esPos){l=l.map(f=>({...f,d:dist(esPos,[f.lat,f.lon])})).sort((a,b)=>a.d-b.d)}return l}
+const itemH=f=>`<button class="item" data-a="pick" data-t="${esc(f.t)}" data-id="${esc(f.id)}"><div><b>${esc(f.name)}</b><small>${f.d!=null?`A ${(f.d/1000).toFixed(1).replace('.',',')} km`:''}${f.d!=null&&f.city?' · ':''}${esc(f.city)}</small></div><span class="go">›</span></button>`;
+/* búsqueda rápida (Photon) mientras no esté la lista completa */
+const PH={list:[],loading:false,err:'',seq:0};let phT=null;
+async function photon(){const q=esQ.trim(),n=++PH.seq;if(!q&&!esPos){PH.list=[];PH.err='';renderRes();return}
+ PH.loading=true;PH.err='';renderRes();
+ try{let u='https://photon.komoot.io/api/?osm_tag=leisure:golf_course&limit=50&q='+encodeURIComponent(q||'golf');if(esPos)u+=`&lat=${esPos[0]}&lon=${esPos[1]}`;
+  const r=await tfetch(u,{},20000);if(!r.ok)throw new Error('HTTP '+r.status);const j=await r.json();if(n!==PH.seq)return;const seen=new Set();
+  PH.list=(j.features||[]).map(f=>{const p=f.properties||{},c=f.geometry&&f.geometry.coordinates;return{t:{W:'way',R:'relation',N:'node'}[p.osm_type],id:p.osm_id,lat:c&&c[1],lon:c&&c[0],name:p.name,city:[p.city||p.county,p.state].filter(Boolean).join(', '),cc:p.countrycode}})
+   .filter(f=>f.t&&f.name&&f.lat!=null&&(f.cc||'').toUpperCase()==='ES'&&isES([f.lat,f.lon])&&!seen.has(f.t+f.id)&&seen.add(f.t+f.id))}
+ catch(e){if(n!==PH.seq)return;PH.list=[];PH.err=netErr(e)}
+ PH.loading=false;renderRes()}
 function renderRes(){const r=$('#res');if(!r)return;
- if(esLoading){r.innerHTML='<p class="empty"><span class="spin" style="border-color:#0003;border-top-color:var(--g2)"></span>Descargando los campos de España… <span id="esSec">0 s</span><br><small>Solo la primera vez; luego es instantáneo</small></p>';return}
- if(!ES){r.innerHTML=`<p class="empty">${esc(esErr||'No se ha podido cargar la lista.')}</p><button class="btn wide" data-a="esLoad">Reintentar</button>`;return}
+ if(!ES){const busy=PH.loading?'<p class="empty"><span class="spin" style="border-color:#0003;border-top-color:var(--g2)"></span>Buscando…</p>':'';
+  const l=PH.list.map(f=>esPos?{...f,d:dist(esPos,[f.lat,f.lon])}:f);if(esPos)l.sort((a,b)=>a.d-b.d);
+  r.innerHTML=busy||(PH.err?`<p class="empty">${esc(PH.err)}</p>`:l.length?`<div class="list">${l.map(itemH).join('')}</div>`:`<p class="empty">${esQ.trim()?'Ningún campo con ese nombre en España':'Escribe el nombre del campo o del pueblo, o pulsa "Ordenar por cercanía".'}</p>`);return}
  const l=esList(),sh=l.slice(0,80);
  r.innerHTML=`<p class="mut">${l.length} de ${ES.length} campos en España${esPos?' · ordenados por cercanía':''}${l.length>80?' · escribe para filtrar':''}</p>
- <div class="list">${sh.map(f=>`<button class="item" data-a="pick" data-t="${esc(f.t)}" data-id="${esc(f.id)}"><div><b>${esc(f.name)}</b><small>${f.d!=null?`A ${(f.d/1000).toFixed(1).replace('.',',')} km`:''}${f.d!=null&&f.city?' · ':''}${esc(f.city)}</small></div><span class="go">›</span></button>`).join('')}</div>${!l.length?'<p class="empty">Ningún campo con ese nombre</p>':''}`}
+ <div class="list">${sh.map(itemH).join('')}</div>${!l.length?'<p class="empty">Ningún campo con ese nombre</p>':''}`}
 R.courses=()=>{const el=$('#courses'),cs=Object.values(DB.courses).sort((a,b)=>b.ts-a.ts);
- if(!ES&&!esLoading&&!esErr)fetchES();
+ if(!ES&&!esLoading&&!esErr)fetchES();if(!ES&&(esQ.trim()||esPos)&&!PH.list.length&&!PH.loading&&!PH.err)photon();
  el.innerHTML=`<h1>Campos de España</h1>
  ${cs.length?`<h2 style="margin-top:4px">Mis campos</h2><div class="list">${cs.map(c=>`<button class="item" data-a="cs" data-c="${esc(c.id)}"><div><b>${esc(c.name)}</b><small>${c.holes.length} hoyos · ${c.holes.filter(h=>h.g).length} con mapa · par ${c.holes.reduce((s,h)=>s+h.par,0)}</small></div><span class="go">›</span></button>`).join('')}</div><h2>Todos los campos</h2>`:''}
  <input id="sq" type="search" placeholder="Buscar por nombre o localidad" value="${esc(esQ)}" autocomplete="off">
@@ -650,9 +662,9 @@ const A={
  start(b){if(DB.cur)return toast('Termina o abandona antes la ronda en juego');startRound(b.dataset.c)},
  addP(){const n=$('#ng').value.trim();if(!n)return toast('Escribe un nombre');const p={id:uid(),name:n,ap:'',lic:'',hi:$('#nh').value.trim(),club:''};DB.players.push(p);save();
   const sel=$$('#sh .pk:checked').map(x=>x.value);sheetR();if(sel.length<MAXP)$$('#sh .pk').forEach(x=>{if(x.value===p.id)x.checked=true})},
- near(){if(esPos){esPos=null;return R.courses()}if(!navigator.geolocation)return toast('Este dispositivo no tiene GPS');toast('<span class="spin"></span>Buscando tu posición…',0);
-  navigator.geolocation.getCurrentPosition(p=>{hideToast();esPos=[p.coords.latitude,p.coords.longitude];R.courses()},e=>toast(e&&e.code===1?'El navegador no tiene permiso de ubicación: actívalo en Ajustes > Privacidad > Localización > Safari':'No se pudo obtener tu posición',6000),{enableHighAccuracy:false,timeout:15000,maximumAge:60000})},
- async pick(b){const f=ES&&ES.find(x=>x.t===b.dataset.t&&String(x.id)===b.dataset.id);if(!f)return;const c=await loadCourse(f.t,f.id,f.name,f.lat,f.lon);if(c){R.courses();courseSheet(c.id)}},
+ near(){if(esPos){esPos=null;R.courses();if(!ES)photon();return}if(!navigator.geolocation)return toast('Este dispositivo no tiene GPS');toast('<span class="spin"></span>Buscando tu posición…',0);
+  navigator.geolocation.getCurrentPosition(p=>{hideToast();esPos=[p.coords.latitude,p.coords.longitude];R.courses();if(!ES)photon()},e=>toast(e&&e.code===1?'El navegador no tiene permiso de ubicación: actívalo en Ajustes > Privacidad > Localización > Safari':'No se pudo obtener tu posición',6000),{enableHighAccuracy:false,timeout:15000,maximumAge:60000})},
+ async pick(b){const eq=x=>x.t===b.dataset.t&&String(x.id)===b.dataset.id,f=(ES&&ES.find(eq))||PH.list.find(eq);if(!f)return;const c=await loadCourse(f.t,f.id,f.name,f.lat,f.lon);if(c){R.courses();courseSheet(c.id)}},
  esLoad(){esErr='';fetchES()},
  cs(b){courseSheet(b.dataset.c)},
  async reload(b){const c=DB.courses[b.dataset.c],[t,id]=c.id.split('/');
@@ -670,7 +682,7 @@ document.addEventListener('click',e=>{const v=e.target.closest('[data-v]');if(v&
  const v2=e.target.closest('[data-v2]');if(v2){go(v2.dataset.v2);return}
  const b=e.target.closest('[data-a]');if(!b||b.disabled)return;const f=A[b.dataset.a];if(f){e.preventDefault();f(b,e)}});
 document.addEventListener('input',e=>{const t=e.target;
- if(t.id==='sq'){esQ=t.value;renderRes();return}
+ if(t.id==='sq'){esQ=t.value;if(ES)renderRes();else{clearTimeout(phT);phT=setTimeout(photon,450)}return}
  if(t.dataset.pf){const p=DB.players.find(x=>x.id===t.dataset.p);if(p){p[t.dataset.pf]=t.value.trim();save()}}
  else if(t.dataset.cf){const cc=DB.courses[$('#sh [data-a="reload"]')?.dataset.c];if(cc){if(t.dataset.cf==='name'&&!t.value.trim())return;cc[t.dataset.cf]=t.value.trim();save()}}
  else if(t.dataset.hf){const id=$('#sh [data-a="reload"]')?.dataset.c,c=DB.courses[id];if(!c)return;const v=parseInt(t.value,10),h=c.holes[+t.dataset.i];
